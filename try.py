@@ -1,4 +1,3 @@
-import argparse
 import ctypes
 import random
 import re
@@ -9,6 +8,8 @@ import psutil
 from pywinauto import Desktop, mouse
 from pywinauto.keyboard import send_keys
 
+
+TITLE_PATTERN = "学生评价"
 
 DEFAULT_COMMENTS = [
     "老师教学认真负责，课堂讲解清晰，收获很大！",
@@ -173,10 +174,7 @@ def get_pager_state(doc):
 
 
 def get_eval_rows(doc):
-    """读取左侧教学班列表。
-
-    返回列表，每项包含 row（行控件）、aid、status、teacher、course、class。
-    """
+    """读取左侧教学班列表。"""
     grids = []
     for g in doc.descendants(control_type="DataGrid"):
         try:
@@ -265,7 +263,6 @@ def click_pager(doc, target, aid: str, expect_page: int, timeout: float = 12.0):
                     break
             except Exception:
                 pass
-        # 页面列表可能恰好相同，稍等片刻后仍然接受。
         if changed_at and time.time() - changed_at > 1.5:
             break
 
@@ -304,35 +301,15 @@ def get_current_course_line(doc) -> str:
     return ""
 
 
-def find_comment_edit(doc, debug=False):
-    """定位评语输入框。
-
-    1) 优先使用固定 AutomationId（js_py）。
-    2) 其次按 Name / HelpText / AutomationId 关键词匹配。
-    3) 再兜底：选面积最大的多行 Edit。
-    4) 最后取最后一个 Edit。
-    """
+def find_comment_edit(doc):
+    """定位评语输入框。"""
     edits = doc.descendants(control_type="Edit")
-    if debug:
-        print(f"页面共检测到 {len(edits)} 个 Edit 控件：")
-        for i, e in enumerate(edits, 1):
-            r = elem_rect(e)
-            rect_s = f"{r.width()}x{r.height()} @ ({r.left},{r.top})" if r else "?"
-            print(
-                f"  [{i}] name={e.window_text()!r} "
-                f"auto_id={e.automation_id()!r} "
-                f"class={e.class_name()!r} rect={rect_s}"
-            )
-
     if not edits:
         raise RuntimeError("页面中未找到任何 Edit 控件。")
 
     by_id = [e for e in edits if e.automation_id() in COMMENT_EDIT_IDS]
     if by_id:
-        chosen = by_id[-1]
-        if debug:
-            print(f"按 AutomationId 选中评语框：{chosen.automation_id()!r}")
-        return chosen
+        return by_id[-1]
 
     keyword_re = re.compile(r"请输入评语|评语|意见和建议|4-500|500|200")
     matched = []
@@ -347,10 +324,7 @@ def find_comment_edit(doc, debug=False):
             matched.append(e)
 
     if matched:
-        chosen = matched[-1]
-        if debug:
-            print(f"按关键词匹配到评语框：name={chosen.window_text()!r}")
-        return chosen
+        return matched[-1]
 
     scored = []
     for e in edits:
@@ -364,10 +338,7 @@ def find_comment_edit(doc, debug=False):
 
     if scored:
         scored.sort(key=lambda x: x[0], reverse=True)
-        chosen = scored[0][2]
-        if debug:
-            print(f"按面积/高度兜底选择评语框：name={chosen.window_text()!r}")
-        return chosen
+        return scored[0][2]
 
     return edits[-1]
 
@@ -401,19 +372,18 @@ def set_clipboard_text(text: str):
         user32.CloseClipboard()
 
 
-def write_comment(comment_edit, comment: str, force_paste=False):
+def write_comment(comment_edit, comment: str):
     scroll_into_view(comment_edit, wait=0.3)
 
     actual = ""
-    if not force_paste:
-        try:
-            comment_edit.iface_value.SetValue(comment)
-            time.sleep(0.4)
-            actual = comment_edit.iface_value.CurrentValue or ""
-        except Exception:
-            actual = ""
+    try:
+        comment_edit.iface_value.SetValue(comment)
+        time.sleep(0.4)
+        actual = comment_edit.iface_value.CurrentValue or ""
+    except Exception:
+        actual = ""
 
-    if force_paste or actual != comment:
+    if actual != comment:
         try:
             comment_edit.set_focus()
         except Exception:
@@ -441,24 +411,24 @@ def pick_preferred(names, positive_options, negative_options):
     for opt in positive_options:
         if opt in stripped:
             i = stripped.index(opt)
-            return names[i], f"positive-exact({opt})"
+            return names[i]
 
     for opt in negative_options:
         if opt in stripped:
             i = stripped.index(opt)
-            return names[i], f"negative-exact({opt})"
+            return names[i]
 
     for opt in positive_options:
         for i, s in enumerate(stripped):
             if opt in s and not is_negative_option(s):
-                return names[i], f"positive-substring({opt})"
+                return names[i]
 
     for opt in negative_options:
         for i, s in enumerate(stripped):
             if opt in s:
-                return names[i], f"negative-substring({opt})"
+                return names[i]
 
-    return None, "no-match"
+    return None
 
 
 def find_radio_groups(doc):
@@ -477,17 +447,14 @@ def find_radio_groups(doc):
     return list(groups.values())
 
 
-def select_radio_options(doc, positive_options, negative_options, debug=False):
+def select_radio_options(doc, positive_options, negative_options):
     groups = find_radio_groups(doc)
     selected_ok = 0
     unmatched_groups = []
 
     for idx, group in enumerate(groups, 1):
         names = [clean_text(r.window_text()) for r in group]
-        if debug:
-            print(f"  第 {idx} 组选项：{names}")
-
-        chosen, reason = pick_preferred(names, positive_options, negative_options)
+        chosen = pick_preferred(names, positive_options, negative_options)
         if chosen is None:
             unmatched_groups.append((idx, names))
             continue
@@ -500,8 +467,6 @@ def select_radio_options(doc, positive_options, negative_options, debug=False):
 
         if selection.CurrentIsSelected:
             selected_ok += 1
-            if debug:
-                print(f"  第 {idx} 组已选择“{clean_text(chosen)}”（{reason}）")
         else:
             print(f"  第 {idx} 组选项“{clean_text(chosen)}”设置失败。")
 
@@ -518,7 +483,7 @@ def select_radio_options(doc, positive_options, negative_options, debug=False):
     return len(groups), selected_ok
 
 
-def find_submit_button(doc, debug=False):
+def find_submit_button(doc):
     """查找“提交”按钮，优先使用页面固定的 AutomationId。"""
     buttons = doc.descendants(control_type="Button")
     for b in buttons:
@@ -554,9 +519,6 @@ def find_submit_button(doc, debug=False):
                         name = ""
                 if not name:
                     continue
-                if debug:
-                    print(f"  候选按钮 [{ctrl_type}] name={name!r} "
-                          f"auto_id={c.automation_id()!r}")
                 if any(p in name for p in patterns):
                     candidates.append((name, c))
             except Exception:
@@ -570,15 +532,9 @@ def find_submit_button(doc, debug=False):
     return candidates[0][1]
 
 
-def click_submit(target, doc, debug=False):
-    """点击“提交”按钮。
-
-    页面为提交按钮绑定了反自动化校验：仅当触发真实的 mouseenter 事件时，
-    按钮才会被设置 data("enter") 标记；点击处理函数会校验该标记，缺失时
-    将直接提示并返回。因此不能直接 Invoke / JS .click()，必须先模拟真实
-    鼠标移入。
-    """
-    btn = find_submit_button(doc, debug=debug)
+def click_submit(target, doc):
+    """点击“提交”按钮（需先真实 mouseenter 触发页面校验）。"""
+    btn = find_submit_button(doc)
     if btn is None:
         raise RuntimeError("未找到“提交”按钮。")
 
@@ -595,13 +551,7 @@ def click_submit(target, doc, debug=False):
 
     cx = (rect.left + rect.right) // 2
     cy = (rect.top + rect.bottom) // 2
-    if debug:
-        print(
-            f"“提交”按钮位置：({rect.left},{rect.top})-({rect.right},{rect.bottom})，"
-            f"中心=({cx},{cy})"
-        )
 
-    # 先移至按钮外部，再移入按钮，确保 mouseenter 事件被触发。
     outside_x = rect.left - 40
     mouse.move(coords=(outside_x, cy))
     time.sleep(0.12)
@@ -612,8 +562,6 @@ def click_submit(target, doc, debug=False):
     mouse.move(coords=(cx, cy))
     time.sleep(0.35)
 
-    if debug:
-        print("已触发 mouseenter，正在点击“提交”按钮……")
     btn.click_input()
     print("已点击“提交”按钮。")
 
@@ -656,7 +604,6 @@ def wait_for_modal_and_close(target, timeout: float = 15.0):
     except Exception:
         pass
     if not any("成功" in p for p in parts):
-        # 兜底：在整页 Text 中查找成功提示（弹窗文字可能不在 modal 子树内）。
         try:
             for e in target.descendants(control_type="Text"):
                 try:
@@ -719,7 +666,6 @@ def load_evaluation(target, doc, info, timeout: float = 12.0):
     rect = cell.rectangle()
     doc_rect = doc.rectangle()
     if rect.top < doc_rect.top or rect.bottom > doc_rect.bottom:
-        # 行被滚动出可视区时，重新滚回顶部并重试一次。
         scroll_to_top(doc)
         time.sleep(0.3)
         rect = cell.rectangle()
@@ -777,36 +723,28 @@ def wait_for_submitted(doc, info, before_counts, timeout: float = 15.0):
     )
 
 
-def process_evaluation(target, doc, info, args, positive_options, negative_options):
-    """填写并提交一个教学班的评价，成功后返回。"""
+def process_evaluation(target, doc, info, positive_options, negative_options):
+    """填写并提交一个教学班的评价。"""
     print(
         f"\n>>> 开始处理：{info['teacher']} | {info['course']} | "
         f"{info['class']} | 当前状态：{info['status']}"
     )
 
-    # 每次加载前记录提交门次，用于确认提交成功后列表已刷新。
     before_counts = get_counts(doc)
 
     load_evaluation(target, doc, info)
     print(f"    已加载评价页：{get_current_course_line(doc)[:80]}")
 
-    select_radio_options(doc, positive_options, negative_options, debug=args.debug)
+    select_radio_options(doc, positive_options, negative_options)
 
-    if args.comment is None:
-        comment = random.choice(DEFAULT_COMMENTS)
-        print(f"    随机选用评语：{comment}")
-    else:
-        comment = args.comment
+    comment = random.choice(DEFAULT_COMMENTS)
+    print(f"    随机选用评语：{comment}")
 
-    comment_edit = find_comment_edit(doc, debug=args.debug)
-    actual = write_comment(comment_edit, comment, force_paste=args.paste)
+    comment_edit = find_comment_edit(doc)
+    actual = write_comment(comment_edit, comment)
     print(f"    评语已写入，共 {len(actual)} 字。")
 
-    if not args.submit:
-        print("    已完成填写（--no-submit，未点击提交）。")
-        return False
-
-    click_submit(target, doc, debug=args.debug)
+    click_submit(target, doc)
     message = wait_for_modal_and_close(target)
     print(f"    提交结果：{message or '(无文字提示)'}")
     if "成功" not in message:
@@ -820,57 +758,15 @@ def process_evaluation(target, doc, info, args, positive_options, negative_optio
         )
     else:
         print("    提交成功。")
-    return True
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="学生评价页面自动填写工具（默认自动完成全部未提交的评价）"
-    )
-    parser.add_argument("--title-pattern", default="学生评价")
-    parser.add_argument(
-        "--comment",
-        default=None,
-        help="自定义评语；未指定时每次从内置正面评语列表中随机选取一条",
-    )
-    parser.add_argument("--positive", default=",".join(DEFAULT_POSITIVE_OPTIONS))
-    parser.add_argument("--negative", default=",".join(DEFAULT_NEGATIVE_OPTIONS))
-    parser.add_argument("--paste", action="store_true", help="强制通过剪贴板粘贴输入评语")
-    parser.add_argument(
-        "--submit", dest="submit", action="store_true",
-        help="填写完成后点击“提交”按钮（默认）",
-    )
-    parser.add_argument(
-        "--no-submit", dest="submit", action="store_false",
-        help="仅填写第一个待评价教学班，不点击提交，也不翻页",
-    )
-    parser.add_argument(
-        "--limit", type=int, default=0,
-        help="本次最多处理 N 个教学班；0 表示处理全部待评价教学班",
-    )
-    parser.set_defaults(submit=True)
-    parser.add_argument("--debug", action="store_true")
-    args = parser.parse_args()
+    positive_options = DEFAULT_POSITIVE_OPTIONS
+    negative_options = DEFAULT_NEGATIVE_OPTIONS
 
-    positive_options = [s.strip() for s in args.positive.split(",") if s.strip()]
-    negative_options = [s.strip() for s in args.negative.split(",") if s.strip()]
-
-    if args.comment is not None:
-        comment = args.comment
-        if not comment.strip():
-            raise ValueError("评语不能为空。")
-        if not (4 <= len(comment) <= 500):
-            raise ValueError(f"评语长度应为 4-500 字，当前为 {len(comment)} 字。")
-        if len(comment) > 200:
-            print(
-                f"提示：当前评语 {len(comment)} 字，页面标题标注“字数在200字以内”，"
-                "请确认是否超限。"
-            )
-
-    win = get_target_window(args.title_pattern)
+    win = get_target_window(TITLE_PATTERN)
     print(f"目标窗口：{win.window_text()}（PID {win.process_id()}）")
 
-    # 先最大化窗口，保证列表与表单完整显示、坐标定位稳定
     try:
         win.maximize()
         time.sleep(0.4)
@@ -885,30 +781,15 @@ def main():
     if current is None:
         raise RuntimeError("未读取到分页信息，页面可能尚未加载完成。")
 
-    # 从第一页开始处理，避免遗漏任何待评价教学班。
     if current != 1:
         print(f"当前位于第 {current} 页，正在切换至第 1 页……")
         click_pager(doc, win, "first_pager", 1)
 
     summary = get_summary_text(doc)
-    counts = get_counts(doc)
     print(f"页面统计：{summary or '(未读取到)'}")
 
     processed = 0
-    def submit_one(info):
-        nonlocal processed
-        ok = process_evaluation(
-            win, doc, info, args, positive_options, negative_options
-        )
-        if ok:
-            processed += 1
-            print(f"    累计已提交 {processed} 个教学班。")
-            if args.limit and processed >= args.limit:
-                print(f"已达到 --limit {args.limit}，停止处理。")
-                return "limit"
-        return "ok"
 
-    page = 1
     while True:
         cur, total = get_pager_state(doc)
         print(f"\n===== 第 {cur} / {total} 页 =====")
@@ -921,16 +802,11 @@ def main():
                 break
 
             info = pending[0]
-            if args.submit:
-                result = submit_one(info)
-                if result == "limit":
-                    return
-            else:
-                # --no-submit：仅填写第一个待评价教学班，然后结束。
-                process_evaluation(
-                    win, doc, info, args, positive_options, negative_options
-                )
-                return
+            process_evaluation(
+                win, doc, info, positive_options, negative_options
+            )
+            processed += 1
+            print(f"    累计已提交 {processed} 个教学班。")
 
         cur, total = get_pager_state(doc)
         if cur is None:
@@ -939,7 +815,6 @@ def main():
             break
         print(f"正在切换至第 {cur + 1} 页……")
         click_pager(doc, win, "next_pager", cur + 1)
-        page += 1
 
     print("全部处理完成。")
 
